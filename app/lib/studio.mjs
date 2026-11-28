@@ -1,12 +1,17 @@
 // Studio state + pipeline orchestration. Every change is pushed to the UI at once.
 import fs from 'node:fs/promises';
-import { existsSync, mkdirSync, readFileSync, appendFile } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, appendFile, writeFileSync, renameSync, copyFileSync } from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { runAgent } from './agent.mjs';
+import { runAgent, MODELS, EFFORTS } from './agent.mjs';
 import { STEP_DEFS, stepPrompt, stepMcp } from './steps.mjs';
 import { runPlanner, normalizePlan } from './planner.mjs';
+import { SAFE_ID } from '../../plugin/server/paths.mjs';
+
+const STEP_KEYS = new Set(STEP_DEFS.map((d) => d.key));
+const clamp = (v, lo, hi, d) => (Number.isFinite(+v) && v !== null && v !== '' ? Math.min(hi, Math.max(lo, Math.round(+v))) : d);
+const errlog = (...a) => console.error('[kurzfilm-studio]', ...a);
 
 export class Studio extends EventEmitter {
   constructor(workDir) {
@@ -29,21 +34,43 @@ export class Studio extends EventEmitter {
     try {
       const s = JSON.parse(readFileSync(f, 'utf8'));
       for (const p of s.pipelines || []) {
+        if (!p || !SAFE_ID.test(p.id) || !Array.isArray(p.steps) || !p.config?.steps) { errlog('state.json: ungültige Pipeline übersprungen'); continue; }
         if (['running', 'queued', 'pausing'].includes(p.status)) p.status = 'stopped';
         for (const st of p.steps) if (st.status === 'running') st.status = 'stopped';
         p.render = null;
-        if (p.film) for (const k of ['url', 'thumb']) p.film[k] = p.film[k].replace(/^\/work\//, '/films/');
+        if (p.film) for (const k of ['url', 'thumb']) if (typeof p.film[k] === 'string') p.film[k] = p.film[k].replace(/^\/work\//, '/films/');
         this.pipelines.set(p.id, p);
         this.order.push(p.id);
       }
-    } catch (e) { console.error('state.json unlesbar', e.message); }
+    } catch (e) {
+      // keep the unreadable file – the next save would overwrite it
+      const bak = `${f}.kaputt-${Date.now()}`;
+      try { copyFileSync(f, bak); } catch {}
+      errlog(`state.json unlesbar (${e.message}) – gesichert als ${path.basename(bak)}, starte mit leerem Zustand.`);
+    }
   }
+  stateData() { return { pipelines: this.order.map((id) => this.pipelines.get(id)).filter(Boolean) }; }
   save() {
     clearTimeout(this._saveT);
-    this._saveT = setTimeout(() => {
-      const data = { pipelines: this.order.map((id) => this.pipelines.get(id)).filter(Boolean) };
-      fs.writeFile(path.join(this.workDir, 'state.json'), JSON.stringify(data, null, 1)).catch(() => {});
-    }, 300);
+    this._saveT = setTimeout(() => { this._saveT = null; this.writeState().catch((e) => errlog('state.json nicht gespeichert:', e.message)); }, 300);
+  }
+  /** Atomic write: temp file + rename, so a crash never leaves a half-written state.json. */
+  async writeState() {
+    const f = path.join(this.workDir, 'state.json');
+    const tmp = `${f}.${process.pid}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify(this.stateData(), null, 1));
+    await fs.rename(tmp, f);
+  }
+  /** Synchronous save for shutdown (a pending debounced save would be lost). */
+  saveNow() {
+    if (!this._saveT) return;
+    clearTimeout(this._saveT);
+    this._saveT = null;
+    try {
+      const f = path.join(this.workDir, 'state.json');
+      writeFileSync(`${f}.${process.pid}.tmp`, JSON.stringify(this.stateData(), null, 1));
+      renameSync(`${f}.${process.pid}.tmp`, f);
+    } catch (e) { errlog('state.json nicht gespeichert:', e.message); }
   }
 
   snapshot() {
@@ -67,15 +94,26 @@ export class Studio extends EventEmitter {
     if (!arr) this.logs.set(k, (arr = []));
     arr.push(ev);
     if (arr.length > 3000) arr.splice(0, 500);
-    const dir = path.join(this.workDir, id, 'logs');
-    mkdirSync(dir, { recursive: true });
-    appendFile(path.join(dir, `${step}.jsonl`), JSON.stringify(ev) + '\n', () => {});
+    try {
+      const dir = path.join(this.workDir, id, 'logs');
+      mkdirSync(dir, { recursive: true });
+      appendFile(path.join(dir, `${step}.jsonl`), JSON.stringify(ev) + '\n', (e) => { if (e && !this._logErr) { this._logErr = true; errlog('Protokoll nicht geschrieben:', e.message); } });
+    } catch (e) { if (!this._logErr) { this._logErr = true; errlog('Protokoll nicht geschrieben:', e.message); } }
   }
   getLog(id, step) {
+    // id and step become a file path – only known pipelines and steps
+    if (typeof id !== 'string' || !SAFE_ID.test(id) || !this.pipelines.has(id) || !STEP_KEYS.has(step)) return [];
     const k = `${id}/${step}`;
     if (!this.logs.has(k)) {
       const f = path.join(this.workDir, id, 'logs', `${step}.jsonl`);
-      if (existsSync(f)) this.logs.set(k, readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+      if (existsSync(f)) {
+        const events = [];
+        for (const l of readFileSync(f, 'utf8').split('\n')) {
+          if (!l.trim()) continue;
+          try { events.push(JSON.parse(l)); } catch { /* skip a damaged line */ }
+        }
+        this.logs.set(k, events.slice(-3000));
+      }
     }
     return this.logs.get(k) || [];
   }
@@ -83,6 +121,15 @@ export class Studio extends EventEmitter {
   // ---------- planning ----------
   async plan(text) {
     if (this.planner.status === 'running') return;
+    try { await this.planInner(text); }
+    catch (e) {
+      errlog('Planung:', e?.stack || e);
+      this.planner.status = 'failed';
+      this.planner.summary = `Planung fehlgeschlagen: ${String(e?.message || e).slice(0, 300)}`;
+      this.pushPlanner();
+    }
+  }
+  async planInner(text) {
     this.planner = { status: 'running', text, summary: '', log: [], cost: 0, startedAt: Date.now() };
     this.pushPlanner();
     const emit = (ev, ephemeral) => {
@@ -137,7 +184,12 @@ export class Studio extends EventEmitter {
     const queued = this.order.map((id) => this.pipelines.get(id)).filter((p) => p?.status === 'queued').reverse();
     for (const p of queued) {
       if (free-- <= 0) break;
-      this.runPipeline(p);
+      this.runPipeline(p).catch((e) => {
+        errlog(`Pipeline ${p.id}:`, e?.stack || e);
+        this.active.delete(p.id);
+        p.status = 'failed';
+        this.pushPipeline(p);
+      });
     }
   }
 
@@ -156,7 +208,7 @@ export class Studio extends EventEmitter {
       st.forceRerun = false;
       let res;
       try { res = await this.runStep(p, i); }
-      catch (e) { this.active.delete(p.id); res = { status: 'failed', summary: `Interner Fehler: ${e.message}`, issues: [] }; st.summary = res.summary; }
+      catch (e) { errlog(`Schritt ${st.key}:`, e?.stack || e); this.active.delete(p.id); res = { status: 'failed', summary: `Interner Fehler: ${String(e?.message || e).slice(0, 300)}`, issues: [] }; st.summary = res.summary; }
       if (res.status === 'stopped') {
         st.status = 'stopped';
         if (p.status === 'running') p.status = 'stopped';
@@ -273,7 +325,8 @@ export class Studio extends EventEmitter {
   }
 
   // ---------- controls ----------
-  get(id) { const p = this.pipelines.get(id); if (!p) throw new Error('Pipeline nicht gefunden'); return p; }
+  get(id) { const p = typeof id === 'string' && this.pipelines.get(id); if (!p) throw new Error('Film nicht gefunden – die Ansicht neu laden.'); return p; }
+  stepKey(k) { if (!STEP_KEYS.has(k)) throw new Error('Unbekannter Schritt – die Ansicht neu laden.'); return k; }
 
   pause(id) { const p = this.get(id); if (p.status === 'running') { p.status = 'pausing'; this.pushPipeline(p); } else if (p.status === 'queued') { p.status = 'paused'; this.pushPipeline(p); } }
   resume(id) {
@@ -290,8 +343,9 @@ export class Studio extends EventEmitter {
 
   retryStep(id, stepKey) {
     const p = this.get(id);
-    if (['running', 'pausing'].includes(p.status)) throw new Error('Pipeline läuft noch – erst stoppen oder pausieren.');
-    const i = p.steps.findIndex((s) => s.key === stepKey);
+    if (['running', 'pausing'].includes(p.status)) throw new Error('Der Film läuft noch – erst pausieren oder stoppen.');
+    const i = p.steps.findIndex((s) => s.key === this.stepKey(stepKey));
+    if (i < 0) throw new Error('Unbekannter Schritt');
     p.steps.forEach((s, j) => { if (j >= i && s.status !== 'skipped') { s.status = 'pending'; } });
     p.steps[i].status = 'pending';
     p.steps[i].forceRerun = true;
@@ -303,37 +357,47 @@ export class Studio extends EventEmitter {
   }
   skipStep(id, stepKey) {
     const p = this.get(id);
+    this.stepKey(stepKey);
     const st = p.steps.find((s) => s.key === stepKey);
-    if (stepKey === 'render') throw new Error('Rendern kann nicht übersprungen werden.');
+    if (stepKey === 'render') throw new Error('Rendern kann nicht übersprungen werden – es erzeugt den Film.');
     const act = this.active.get(id);
-    if (act?.stepKey === stepKey) throw new Error('Schritt läuft – erst abbrechen.');
+    if (act?.stepKey === stepKey) throw new Error('Der Schritt läuft gerade – erst stoppen.');
     p.config.steps[stepKey].enabled = !p.config.steps[stepKey].enabled;
     st.status = p.config.steps[stepKey].enabled ? 'pending' : 'skipped';
     this.pushPipeline(p);
   }
-  abortStep(id) { this.stop(id); }
   send(id, stepKey, text) {
     const act = this.active.get(id);
-    if (!act || act.stepKey !== stepKey) throw new Error('Dieser Agent läuft gerade nicht.');
-    if (!act.agent.send(`[Nachricht vom Regisseur] ${text}`)) throw new Error('Agent nimmt keine Nachrichten mehr an.');
+    if (!act || act.stepKey !== stepKey) throw new Error('Dieser Schritt läuft gerade nicht – Nachrichten gehen nur an laufende Schritte.');
+    if (!act.agent.send(`[Nachricht vom Regisseur] ${text}`)) throw new Error('Der Schritt ist schon fertig und nimmt keine Nachrichten mehr an.');
   }
   async setStepConfig(id, stepKey, patch) {
     const p = this.get(id);
-    const cfg = p.config.steps[stepKey];
-    for (const k of ['model', 'effort', 'maxTurns', 'webSearch']) if (patch[k] !== undefined) cfg[k] = patch[k];
+    const cfg = p.config.steps[this.stepKey(stepKey)];
+    if (!patch || typeof patch !== 'object') throw new Error('Ungültige Einstellung');
+    // same allowlists and ranges as the planner (normalizePlan) and the plugin
+    if (patch.model !== undefined) { if (!Object.hasOwn(MODELS, patch.model)) throw new Error('Unbekanntes Modell'); cfg.model = patch.model; }
+    if (patch.effort !== undefined) { if (!EFFORTS.includes(patch.effort)) throw new Error('Unbekannter Effort'); cfg.effort = patch.effort; }
+    if (patch.maxTurns !== undefined) cfg.maxTurns = clamp(patch.maxTurns, 3, 80, cfg.maxTurns);
+    if (patch.webSearch !== undefined && stepKey === 'research') cfg.webSearch = !!patch.webSearch;
     const act = this.active.get(id);
-    if (act?.stepKey === stepKey && patch.model) await act.agent.setModel(patch.model).catch(() => {});
+    if (act?.stepKey === stepKey && patch.model) {
+      await act.agent.setModel(patch.model).catch((e) => {
+        errlog('Modellwechsel fehlgeschlagen:', e?.message || e);
+        this.logEvent(id, stepKey, { kind: 'status', text: `Modellwechsel fehlgeschlagen – gilt ab dem nächsten Versuch.` });
+      });
+    }
     this.pushPipeline(p);
   }
   setPipelineConfig(id, patch) {
     const p = this.get(id);
-    if (patch.reworkLoops !== undefined) p.config.reworkLoops = Math.max(0, Math.min(3, +patch.reworkLoops));
+    if (patch && patch.reworkLoops !== undefined) p.config.reworkLoops = clamp(patch.reworkLoops, 0, 3, p.config.reworkLoops);
     this.pushPipeline(p);
   }
-  setMaxParallel(n) { this.maxParallel = Math.max(1, Math.min(8, +n || 1)); this.emit('msg', { type: 'meta', maxParallel: this.maxParallel }); this.schedule(); }
+  setMaxParallel(n) { this.maxParallel = clamp(n, 1, 8, this.maxParallel); this.emit('msg', { type: 'meta', maxParallel: this.maxParallel }); this.schedule(); }
   async remove(id) {
     const p = this.get(id);
-    if (['running', 'pausing'].includes(p.status)) throw new Error('Pipeline läuft – erst stoppen.');
+    if (['running', 'pausing'].includes(p.status)) throw new Error('Der Film läuft noch – erst stoppen, dann löschen.');
     this.pipelines.delete(id);
     this.order = this.order.filter((x) => x !== id);
     await fs.rm(path.join(this.workDir, id), { recursive: true, force: true });

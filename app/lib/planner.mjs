@@ -80,8 +80,9 @@ export function runPlanner(text, emit) {
 
 const clamp = (v, lo, hi, d) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : d);
 
+const ASPECTS = { '16:9': [1280, 720], '9:16': [720, 1280], '1:1': [1080, 1080] };
 export function normalizePlan(plan) {
-  const [w, h] = { '16:9': [1280, 720], '9:16': [720, 1280], '1:1': [1080, 1080] }[plan.aspect] || [1280, 720];
+  const [w, h] = Object.hasOwn(ASPECTS, plan.aspect) ? ASPECTS[plan.aspect] : ASPECTS['16:9'];
   const steps = {};
   for (const def of STEP_DEFS) {
     const s = plan.steps?.[def.key] || {};
@@ -93,18 +94,19 @@ export function normalizePlan(plan) {
       webSearch: def.key === 'research' ? !!s.webSearch : false,
     };
   }
-  const films = (plan.films || []).slice(0, 8);
+  const films = (Array.isArray(plan.films) ? plan.films : []).slice(0, 8)
+    .map((f) => ({ title: String(f?.title || 'Unbenannter Film').slice(0, 200), brief: String(f?.brief || '').slice(0, 4000) }));
   return {
     summary: plan.summary || '',
     films: films.length ? films : [{ title: 'Unbenannter Film', brief: '' }],
     config: {
       durationSec: clamp(plan.durationSec, 5, 90, 15),
       fps: [24, 25, 30].includes(plan.fps) ? plan.fps : 30,
-      aspect: plan.aspect || '16:9',
+      aspect: ['16:9', '9:16', '1:1'].includes(plan.aspect) ? plan.aspect : '16:9',
       width: w,
       height: h,
-      language: plan.language || 'Deutsch',
-      style: plan.style || '',
+      language: String(plan.language || 'Deutsch').slice(0, 60),
+      style: String(plan.style || '').slice(0, 1000),
       reworkLoops: clamp(plan.reworkLoops, 0, 3, 1),
       steps,
     },

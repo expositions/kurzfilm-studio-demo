@@ -3,6 +3,7 @@
 // messages, model switching and hard abort while the agent is running.
 import path from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
+import { outsidePath } from '../../plugin/server/paths.mjs';
 
 export const MODELS = {
   haiku: 'claude-haiku-5-5',
@@ -12,7 +13,7 @@ export const MODELS = {
 };
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
-const FILE_TOOLS = new Set(['Read', 'Write', 'Edit', 'Glob', 'Grep']);
+const FILE_TOOLS = new Set(['Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Glob', 'Grep']);
 
 const STATUS_SCHEMA = {
   type: 'object',
@@ -26,17 +27,18 @@ const STATUS_SCHEMA = {
 };
 
 function short(v, n = 400) {
-  const s = typeof v === 'string' ? v : JSON.stringify(v);
+  const s = typeof v === 'string' ? v : JSON.stringify(v) ?? '';
   return s.length > n ? s.slice(0, n) + ' …' : s;
 }
 
-function toolLabel(name, input = {}) {
-  const n = name.replace(/^mcp__studio__/, '');
-  if (input.file_path) return `${n} ${path.basename(input.file_path)}`;
+function toolLabel(name, input) {
+  if (!input || typeof input !== 'object') input = {};
+  const n = String(name || '').replace(/^mcp__studio__/, '');
+  if (typeof input.file_path === 'string') return `${n} ${path.basename(input.file_path)}`;
   if (input.query) return `${n} „${input.query}“`;
   if (input.url) return `${n} ${input.url}`;
   if (input.pattern) return `${n} ${input.pattern}`;
-  if (input.times) return `${n} @ ${input.times.join(', ')} s`;
+  if (Array.isArray(input.times)) return `${n} @ ${input.times.join(', ')} s`;
   return n;
 }
 
@@ -76,13 +78,11 @@ export function runAgent({
     }
     if (!tools.includes(name)) return { behavior: 'deny', message: `${name} is not available in this step.` };
     if (FILE_TOOLS.has(name)) {
-      const p = inp.file_path || inp.path;
-      if (p) {
-        const abs = path.resolve(root, p);
-        if (abs !== root && !abs.startsWith(root + path.sep)) {
-          emit({ kind: 'denied', text: `Zugriff außerhalb des Arbeitsordners blockiert: ${p}` });
-          return { behavior: 'deny', message: 'Only files inside the working directory may be used.' };
-        }
+      // file_path/path and absolute or "../" Glob patterns, symlinks resolved
+      const bad = outsidePath(root, name, inp, root);
+      if (bad) {
+        emit({ kind: 'denied', text: `Zugriff außerhalb des Arbeitsordners blockiert: ${short(bad, 200)}` });
+        return { behavior: 'deny', message: 'Only files inside the working directory may be used.' };
       }
     }
     return { behavior: 'allow', updatedInput: inp };
@@ -97,7 +97,7 @@ export function runAgent({
       q = query({
         prompt: input(),
         options: {
-          model: MODELS[model] || model,
+          model: Object.hasOwn(MODELS, model) ? MODELS[model] : model,
           effort,
           thinking: { type: 'adaptive', display: 'summarized' },
           maxTurns,
@@ -159,9 +159,11 @@ export function runAgent({
       }
     } catch (err) {
       if (abortController.signal.aborted) {
-        final = { status: 'stopped', summary: 'Vom Nutzer abgebrochen', issues: [] };
+        final = { status: 'stopped', summary: 'Vom Regisseur gestoppt', issues: [] };
       } else {
-        final = { status: 'failed', summary: `Fehler: ${err.message}`, issues: [String(err.stack || err).slice(0, 800)] };
+        // the stack trace goes to the server log only, not into the UI/state.json
+        process.stderr.write(`[kurzfilm-agent] ${err?.stack || err}\n`);
+        final = { status: 'failed', summary: `Fehler: ${String(err?.message || err).slice(0, 500)}`, issues: [] };
       }
     } finally {
       close();
@@ -180,6 +182,10 @@ export function runAgent({
       return true;
     },
     abort() { abortController.abort(); close(); },
-    async setModel(key) { await q?.setModel(MODELS[key] || key); emit({ kind: 'status', text: `Modell gewechselt auf ${key}` }); },
+    async setModel(key) {
+      if (!Object.hasOwn(MODELS, key)) throw new Error(`Unbekanntes Modell ${key}`);
+      await q?.setModel(MODELS[key]);
+      emit({ kind: 'status', text: `Modell gewechselt auf ${key}` });
+    },
   };
 }
