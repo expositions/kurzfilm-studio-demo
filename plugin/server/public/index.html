@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kurzfilm-Studio</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div class="app">
+  <aside class="library">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="11" width="26" height="17" rx="2"/><path d="M3 11 7 4h22l-4 7z" class="slate"/><path d="M11 4 7 11M18 4l-4 7M25 4l-4 7" class="stripes"/></svg>
+      <div><strong>Kurzfilm-Studio</strong><span id="conn" class="conn">verbinde …</span></div>
+    </div>
+    <h2>Fertige Filme</h2>
+    <ul id="films" class="films"></ul>
+  </aside>
+
+  <section class="input">
+    <label for="prompt" class="panel-title">Was soll entstehen?</label>
+    <div id="warnings" class="warnings"></div>
+    <textarea id="prompt" spellcheck="false" placeholder="z. B. Drei 20-Sekunden-Filme über Photosynthese für Schulkinder, einer davon im Hochformat. Recherche gründlich mit Websuche, Rendern mit Opus auf hohem Effort, eine Nachbesserungsrunde."></textarea>
+    <div class="input-actions">
+      <span class="hint">⌘ ↵ zum Starten · Modelle, Aufwand und Anzahl liest der Planer aus dem Text</span>
+      <button id="go" class="primary">Filme generieren</button>
+    </div>
+  </section>
+
+  <section class="plan" id="plan"></section>
+
+  <section class="screen">
+    <div class="gate" id="gate">
+      <video id="video" playsinline preload="auto"></video>
+      <img id="live" alt="" hidden>
+      <div class="gate-empty" id="gateEmpty">Noch kein Film ausgewählt.<br>Fertige Filme erscheinen hier und in der Liste links.</div>
+      <div class="gate-badge" id="liveBadge" hidden></div>
+      <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
+    </div>
+    <div class="transport">
+      <button id="prev" title="Vorheriger Film" aria-label="Vorheriger Film"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
+      <button id="play" class="play" title="Abspielen" aria-label="Abspielen"><svg viewBox="0 0 24 24" id="playIcon"><path d="M7 4v16l13-8z"/></svg></button>
+      <button id="stop" title="Stopp" aria-label="Stopp"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1"/></svg></button>
+      <button id="next" title="Nächster Film" aria-label="Nächster Film"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+      <div class="scrub"><input type="range" id="seek" min="0" max="1000" value="0" aria-label="Position"><div class="now-title" id="nowTitle">–</div></div>
+      <span class="tc" id="tc">00:00:00</span>
+    </div>
+  </section>
+
+  <section class="pipes">
+    <header class="pipes-head">
+      <h2>Pipelines</h2>
+      <div class="pipes-tools">
+        <label class="par">Parallel <input id="par" type="number" min="1" max="8" value="4"></label>
+        <button id="stopAll" class="ghost danger">Alle stoppen</button>
+      </div>
+    </header>
+    <div id="pipelines" class="pipeline-list"></div>
+  </section>
+</div>
+
+<aside class="inspector" id="inspector" hidden>
+  <header>
+    <div>
+      <div class="insp-film" id="inspFilm"></div>
+      <h3 id="inspTitle"></h3>
+      <div class="insp-status" id="inspStatus"></div>
+    </div>
+    <button class="ghost close" id="inspClose" aria-label="Schließen">✕</button>
+  </header>
+  <div class="insp-config" id="inspConfig"></div>
+  <div class="insp-actions" id="inspActions"></div>
+  <div class="insp-files" id="inspFiles"></div>
+  <div class="log" id="log"></div>
+  <form class="say" id="say">
+    <input id="sayText" placeholder="Anweisung an diesen Agenten …" autocomplete="off">
+    <button class="primary">Senden</button>
+  </form>
+</aside>
+<div class="toast" id="toast" hidden></div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
