@@ -1,6 +1,6 @@
 {
   "name": "kurzfilm-studio",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Kurze animierte Erklärfilme per Agenten-Pipeline: Recherche, visuelle Spezifikation, Dramaturgie, Rendern (HTML/CSS/JS → MP4) und Frame-Check – mit Live-Oberfläche zum Zuschauen und Steuern.",
   "license": "MIT",
   "keywords": [
