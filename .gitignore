@@ -1,6 +1,26 @@
+# Abhängigkeiten
 node_modules/
+
+# Erzeugte Filme, Protokolle und lokaler Zustand
 work/
 kurzfilme/
-.claude/
-.DS_Store
 *.log
+
+# Lokale Ergebnisse des Veröffentlichungschecks (enthalten lokale Pfade)
+veroeffentlichungscheck/
+
+# Geheimnisse
+.env
+.env.*
+!.env.example
+
+# Lokale Claude-Code-Einstellungen
+.claude/
+
+# Editoren und Betriebssysteme
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+*.tmp
