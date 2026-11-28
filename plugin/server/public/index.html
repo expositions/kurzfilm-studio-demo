@@ -7,77 +7,104 @@
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-<div class="app">
-  <aside class="library">
+<main class="app" id="app">
+  <aside class="library" aria-labelledby="filmsHead">
     <div class="brand">
-      <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="11" width="26" height="17" rx="2"/><path d="M3 11 7 4h22l-4 7z" class="slate"/><path d="M11 4 7 11M18 4l-4 7M25 4l-4 7" class="stripes"/></svg>
-      <div><strong>Kurzfilm-Studio</strong><span id="conn" class="conn">verbinde …</span></div>
+      <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect x="3" y="11" width="26" height="17" rx="2"/><path d="M3 11 7 4h22l-4 7z" class="slate"/><path d="M11 4 7 11M18 4l-4 7M25 4l-4 7" class="stripes"/></svg>
+      <div><h1>Kurzfilm-Studio</h1><span id="conn" class="conn" role="status">verbinde …</span></div>
     </div>
-    <h2>Fertige Filme</h2>
+    <h2 id="filmsHead">Fertige Filme</h2>
     <ul id="films" class="films"></ul>
   </aside>
 
-  <section class="input">
-    <label for="prompt" class="panel-title">Was soll entstehen?</label>
-    <div id="warnings" class="warnings"></div>
-    <textarea id="prompt" spellcheck="false" placeholder="z. B. Drei 20-Sekunden-Filme über Photosynthese für Schulkinder, einer davon im Hochformat. Recherche gründlich mit Websuche, Rendern mit Opus auf hohem Effort, eine Nachbesserungsrunde."></textarea>
+  <section class="input" aria-labelledby="promptLabel">
+    <label for="prompt" class="panel-title" id="promptLabel">Was soll entstehen?</label>
+    <div id="warnings" class="warnings" role="status"></div>
+    <textarea id="prompt" spellcheck="false" aria-describedby="promptError hint" placeholder="z. B. Drei 20-Sekunden-Filme über Photosynthese für Schulkinder, einer davon im Hochformat. Recherche gründlich mit Websuche, Rendern mit Opus auf hohem Effort, eine Nachbesserungsrunde."></textarea>
+    <p id="promptError" class="field-error" hidden></p>
     <div class="input-actions">
-      <span class="hint">⌘ ↵ zum Starten · Modelle, Aufwand und Anzahl liest der Planer aus dem Text</span>
+      <span class="hint" id="hint">Strg + Enter (Mac: ⌘ + Enter) startet · Modelle, Effort und Anzahl liest der Planer aus dem Text</span>
       <button id="go" class="primary">Filme generieren</button>
     </div>
+    <p class="notice">Deine Eingaben und alle Zwischenergebnisse gehen zur Verarbeitung an Claude (Anthropic). Gib keine persönlichen oder vertraulichen Daten ein. <span class="notice-cost">Jeder Lauf kostet API-Guthaben.</span></p>
+    <details class="help">
+      <summary>Hilfe und Begriffe</summary>
+      <dl>
+        <dt>Pipeline</dt><dd>Die Arbeitsschritte für einen Film: Recherche, Visuelle Spezifikation, Dramaturgie, Bauen &amp; Rendern, Frame-Check. Pro Film läuft eine Pipeline.</dd>
+        <dt>Agent</dt><dd>Ein Claude-Modell, das einen Schritt selbstständig erledigt.</dd>
+        <dt>Modell</dt><dd>Welches Claude-Modell den Schritt erledigt. haiku ist schnell und günstig, sonnet ausgewogen, opus gründlicher und teurer.</dd>
+        <dt>Effort</dt><dd>Wie gründlich das Modell nachdenkt (low bis max). Mehr Effort dauert länger und kostet mehr.</dd>
+        <dt>Züge</dt><dd>Wie viele Arbeitsschritte (zum Beispiel Datei schreiben, Websuche) ein Agent höchstens machen darf.</dd>
+        <dt>Nachbesserung</dt><dd>Findet der Frame-Check Fehler im Film, wird er bis zu der eingestellten Zahl von Runden neu gebaut.</dd>
+        <dt>Tokens</dt><dd>Textbausteine, nach denen Claude rechnet und abrechnet.</dd>
+        <dt>Kosten</dt><dd>Die Beträge in Dollar zeigen den API-Verbrauch je Schritt und Film. Websuche, opus und hoher Effort erhöhen die Kosten.</dd>
+        <dt>Steuerung</dt><dd>Pausieren hält nach dem laufenden Schritt an, Stoppen hält sofort an, Fortsetzen macht weiter, Löschen entfernt den Film mit allen Dateien.</dd>
+      </dl>
+      <p>Ausführliche Anleitung und Fehlerhilfe: <a href="https://github.com/expositions/kurzfilm-studio-demo#readme" target="_blank" rel="noopener">README auf GitHub<span class="sr-only"> (öffnet in neuem Tab)</span></a> · Probleme melden: <a href="https://github.com/expositions/kurzfilm-studio-demo/issues" target="_blank" rel="noopener">Issues<span class="sr-only"> (öffnet in neuem Tab)</span></a></p>
+    </details>
   </section>
 
-  <section class="plan" id="plan"></section>
+  <section class="plan" id="plan" aria-label="Plan des Planer-Agenten" tabindex="0"></section>
 
-  <section class="screen">
+  <section class="screen" aria-labelledby="screenHead">
+    <h2 id="screenHead" class="sr-only">Vorschau und Wiedergabe</h2>
     <div class="gate" id="gate">
-      <video id="video" playsinline preload="auto"></video>
-      <img id="live" alt="" hidden>
-      <div class="gate-empty" id="gateEmpty">Noch kein Film ausgewählt.<br>Fertige Filme erscheinen hier und in der Liste links.</div>
+      <video id="video" playsinline preload="auto" aria-describedby="filmDesc" hidden></video>
+      <img id="live" alt="Live-Vorschau des gerade gerenderten Bildes" hidden>
+      <div class="gate-empty" id="gateEmpty">Noch kein Film ausgewählt.<br>Fertige Filme erscheinen hier und in der Liste „Fertige Filme“.</div>
       <div class="gate-badge" id="liveBadge" hidden></div>
       <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
     </div>
     <div class="transport">
-      <button id="prev" title="Vorheriger Film" aria-label="Vorheriger Film"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
-      <button id="play" class="play" title="Abspielen" aria-label="Abspielen"><svg viewBox="0 0 24 24" id="playIcon"><path d="M7 4v16l13-8z"/></svg></button>
-      <button id="stop" title="Stopp" aria-label="Stopp"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1"/></svg></button>
-      <button id="next" title="Nächster Film" aria-label="Nächster Film"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
-      <div class="scrub"><input type="range" id="seek" min="0" max="1000" value="0" aria-label="Position"><div class="now-title" id="nowTitle">–</div></div>
-      <span class="tc" id="tc">00:00:00</span>
+      <button id="prev" aria-label="Vorheriger Film"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
+      <button id="play" class="play" aria-label="Abspielen"><svg viewBox="0 0 24 24" id="playIcon" aria-hidden="true" focusable="false"><path d="M7 4v16l13-8z"/></svg></button>
+      <button id="stop" aria-label="Wiedergabe beenden und zum Anfang"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="6" y="6" width="12" height="12" rx="1"/></svg></button>
+      <button id="next" aria-label="Nächster Film"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+      <div class="scrub">
+        <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Abspielposition" aria-valuetext="0:00">
+        <div class="now-line"><span class="now-title" id="nowTitle">–</span><span id="filmDesc" class="film-desc"></span></div>
+      </div>
+      <span class="tc" id="tc" aria-hidden="true">00:00:00</span>
     </div>
   </section>
 
-  <section class="pipes">
+  <section class="pipes" aria-labelledby="pipesHead">
     <header class="pipes-head">
-      <h2>Pipelines</h2>
+      <h2 id="pipesHead" tabindex="-1">Pipelines</h2>
       <div class="pipes-tools">
-        <label class="par">Parallel <input id="par" type="number" min="1" max="8" value="4"></label>
+        <label class="par">Gleichzeitig <input id="par" type="number" min="1" max="8" value="4" aria-describedby="parHelp"></label>
+        <span id="parHelp" class="sr-only">Wie viele Pipelines höchstens gleichzeitig laufen, 1 bis 8.</span>
         <button id="stopAll" class="ghost danger">Alle stoppen</button>
       </div>
     </header>
     <div id="pipelines" class="pipeline-list"></div>
   </section>
-</div>
+</main>
 
-<aside class="inspector" id="inspector" hidden>
+<aside class="inspector" id="inspector" role="dialog" aria-modal="true" aria-labelledby="inspTitle" aria-describedby="inspFilm" hidden>
   <header>
     <div>
       <div class="insp-film" id="inspFilm"></div>
-      <h3 id="inspTitle"></h3>
+      <h2 id="inspTitle" tabindex="-1"></h2>
       <div class="insp-status" id="inspStatus"></div>
     </div>
-    <button class="ghost close" id="inspClose" aria-label="Schließen">✕</button>
+    <button class="ghost close" id="inspClose" aria-label="Schritt-Details schließen (Escape)"><span aria-hidden="true">✕</span></button>
   </header>
   <div class="insp-config" id="inspConfig"></div>
+  <p class="insp-help">Effort: wie gründlich das Modell nachdenkt. Züge: höchstens so viele Arbeitsschritte darf der Agent machen. Mehr von beidem dauert länger und kostet mehr.</p>
   <div class="insp-actions" id="inspActions"></div>
   <div class="insp-files" id="inspFiles"></div>
-  <div class="log" id="log"></div>
-  <form class="say" id="say">
-    <input id="sayText" placeholder="Anweisung an diesen Agenten …" autocomplete="off">
+  <div class="log" id="log" role="region" aria-label="Verlauf des Agenten" tabindex="0"></div>
+  <form class="say" id="say" novalidate>
+    <label for="sayText" class="sr-only">Anweisung an diesen Agenten</label>
+    <input id="sayText" placeholder="Anweisung an diesen Agenten …" autocomplete="off" aria-describedby="sayError">
     <button class="primary">Senden</button>
   </form>
+  <p id="sayError" class="field-error say-error" hidden></p>
 </aside>
-<div class="toast" id="toast" hidden></div>
+<div class="toast" id="toast" hidden><span id="toastText"></span><button type="button" class="toast-close" id="toastClose" aria-label="Meldung schließen" hidden><span aria-hidden="true">✕</span></button></div>
+<div class="sr-only" id="srStatus" role="status"></div>
+<div class="sr-only" id="srAlert" role="alert"></div>
 <script type="module" src="/app.js"></script>
 </body>
 </html>
