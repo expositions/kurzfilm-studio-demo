@@ -1,0 +1,15 @@
+{
+  "name": "kurzfilm-studio",
+  "owner": {
+    "name": "expositions",
+    "url": "https://github.com/expositions"
+  },
+  "plugins": [
+    {
+      "name": "kurzfilm-studio",
+      "source": "./plugin",
+      "description": "Kurze animierte Erklärfilme per Subagenten-Pipeline mit Live-Oberfläche."
+    }
+  ],
+  "description": "Kurzfilm-Studio: kurze animierte Erklärfilme per Subagenten-Pipeline mit Live-Oberfläche."
+}
