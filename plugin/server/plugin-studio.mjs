@@ -2,19 +2,26 @@
 // plugin subagents = pipeline steps). This class is the scheduler and the
 // single source of truth the live UI shows. Hooks report every tool call.
 import fs from 'node:fs/promises';
-import { existsSync, mkdirSync, readFileSync, appendFile } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, appendFile, writeFileSync, renameSync, copyFileSync } from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { STEP_DEFS, stepPrompt } from './prompts.mjs';
+import { SAFE_ID, outsidePath } from './paths.mjs';
+
+const errlog = (...a) => process.stderr.write(`[kurzfilm-studio] ${a.join(' ')}\n`);
+const STEP_KEYS = new Set(STEP_DEFS.map((d) => d.key));
+const FILE_TOOLS = new Set(['Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Glob', 'Grep', 'LS']);
+const str = (v, n) => String(v ?? '').slice(0, n);
 
 const AGENTS = { research: 'kurzfilm-research', visual: 'kurzfilm-visual', dramaturgy: 'kurzfilm-dramaturgy', render: 'kurzfilm-render', framecheck: 'kurzfilm-framecheck' };
 const MODELS = ['haiku', 'sonnet', 'opus', 'fable'];
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const clamp = (v, lo, hi, d) => (Number.isFinite(+v) ? Math.min(hi, Math.max(lo, Math.round(+v))) : d);
 
+const ASPECTS = { '16:9': [1280, 720], '9:16': [720, 1280], '1:1': [1080, 1080] };
 export function normalizeConfig(c = {}) {
-  const [w, h] = { '16:9': [1280, 720], '9:16': [720, 1280], '1:1': [1080, 1080] }[c.aspect] || [1280, 720];
+  const [w, h] = Object.hasOwn(ASPECTS, c.aspect) ? ASPECTS[c.aspect] : ASPECTS['16:9'];
   const steps = {};
   for (const d of STEP_DEFS) {
     const s = c.steps?.[d.key] || {};
@@ -29,7 +36,7 @@ export function normalizeConfig(c = {}) {
   return {
     durationSec: clamp(c.durationSec, 5, 90, 15),
     fps: [24, 25, 30].includes(+c.fps) ? +c.fps : 30,
-    aspect: c.aspect in { '16:9': 1, '9:16': 1, '1:1': 1 } ? c.aspect : '16:9',
+    aspect: Object.hasOwn(ASPECTS, c.aspect) ? c.aspect : '16:9',
     width: w, height: h,
     language: c.language || 'Deutsch',
     style: c.style || '',
@@ -38,14 +45,15 @@ export function normalizeConfig(c = {}) {
   };
 }
 
-const short = (v, n = 400) => { const s = typeof v === 'string' ? v : JSON.stringify(v ?? ''); return s.length > n ? s.slice(0, n) + ' …' : s; };
-function toolLabel(name, input = {}) {
-  const n = name.replace(/^mcp__plugin_[^_]+(?:[-\w]*?)_studio__/, '').replace(/^mcp__.*?__/, '');
-  if (input.file_path) return `${n} ${path.basename(input.file_path)}`;
-  if (input.query) return `${n} „${input.query}“`;
-  if (input.url) return `${n} ${input.url}`;
-  if (input.pattern) return `${n} ${input.pattern}`;
-  if (input.times) return `${n} @ ${input.times.join(', ')} s`;
+const short = (v, n = 400) => { const s = typeof v === 'string' ? v : JSON.stringify(v ?? '') ?? ''; return s.length > n ? s.slice(0, n) + ' …' : s; };
+function toolLabel(name, input) {
+  if (!input || typeof input !== 'object') input = {};
+  const n = String(name || '').replace(/^mcp__plugin_[^_]+(?:[-\w]*?)_studio__/, '').replace(/^mcp__.*?__/, '');
+  if (typeof input.file_path === 'string') return `${n} ${path.basename(input.file_path)}`;
+  if (input.query) return `${n} „${str(input.query, 200)}“`;
+  if (input.url) return `${n} ${str(input.url, 300)}`;
+  if (input.pattern) return `${n} ${str(input.pattern, 200)}`;
+  if (Array.isArray(input.times)) return `${n} @ ${input.times.join(', ')} s`;
   return n;
 }
 
@@ -71,6 +79,7 @@ export class PluginStudio extends EventEmitter {
     try {
       const s = JSON.parse(readFileSync(f, 'utf8'));
       for (const p of s.pipelines || []) {
+        if (!p || !SAFE_ID.test(p.id) || !Array.isArray(p.steps) || !p.config?.steps) { errlog('state.json: ungültige Pipeline übersprungen'); continue; }
         if (['running', 'queued', 'pausing'].includes(p.status)) p.status = 'stopped';
         for (const st of p.steps) if (st.status === 'running') st.status = 'stopped';
         p.render = null;
@@ -79,15 +88,37 @@ export class PluginStudio extends EventEmitter {
         this.order.push(p.id);
       }
       if (s.planner) this.planner = s.planner;
-    } catch {}
+    } catch (e) {
+      // keep the unreadable file – the next save would overwrite it
+      const bak = `${f}.kaputt-${Date.now()}`;
+      try { copyFileSync(f, bak); } catch {}
+      errlog(`state.json unlesbar (${e.message}) – gesichert als ${path.basename(bak)}, starte mit leerem Zustand.`);
+    }
   }
+  stateData() { return { planner: this.planner, pipelines: this.order.map((id) => this.pipelines.get(id)).filter(Boolean) }; }
   save() {
     clearTimeout(this._t);
-    this._t = setTimeout(() => {
+    this._t = setTimeout(() => { this._t = null; this.writeState().catch((e) => errlog('state.json nicht gespeichert:', e.message)); }, 300);
+  }
+  /** Atomic write: temp file + rename, so a crash never leaves a half-written state.json. */
+  async writeState() {
+    await fs.mkdir(this.filmRoot, { recursive: true });
+    const f = path.join(this.filmRoot, 'state.json');
+    const tmp = `${f}.${process.pid}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify(this.stateData(), null, 1));
+    await fs.rename(tmp, f);
+  }
+  /** Synchronous save for shutdown (a pending debounced save would be lost). */
+  saveNow() {
+    if (!this._t) return;
+    clearTimeout(this._t);
+    this._t = null;
+    try {
       mkdirSync(this.filmRoot, { recursive: true });
-      const data = { planner: this.planner, pipelines: this.order.map((id) => this.pipelines.get(id)).filter(Boolean) };
-      fs.writeFile(path.join(this.filmRoot, 'state.json'), JSON.stringify(data, null, 1)).catch(() => {});
-    }, 300);
+      const f = path.join(this.filmRoot, 'state.json');
+      writeFileSync(`${f}.${process.pid}.tmp`, JSON.stringify(this.stateData(), null, 1));
+      renameSync(`${f}.${process.pid}.tmp`, f);
+    } catch (e) { errlog('state.json nicht gespeichert:', e.message); }
   }
   snapshot() { return { planner: this.planner, pipelines: this.order.map((id) => this.pipelines.get(id)).filter(Boolean), maxParallel: this.maxParallel }; }
   push(p) { p.updatedAt = Date.now(); this.emit('msg', { type: 'pipeline', pipeline: p }); this.save(); }
@@ -101,15 +132,26 @@ export class PluginStudio extends EventEmitter {
     if (!arr) this.logs.set(k, (arr = []));
     arr.push(ev);
     if (arr.length > 3000) arr.splice(0, 500);
-    const dir = path.join(this.filmRoot, id, 'logs');
-    mkdirSync(dir, { recursive: true });
-    appendFile(path.join(dir, `${step}.jsonl`), JSON.stringify(ev) + '\n', () => {});
+    try {
+      const dir = path.join(this.filmRoot, id, 'logs');
+      mkdirSync(dir, { recursive: true });
+      appendFile(path.join(dir, `${step}.jsonl`), JSON.stringify(ev) + '\n', (e) => { if (e && !this._logErr) { this._logErr = true; errlog('Protokoll nicht geschrieben:', e.message); } });
+    } catch (e) { if (!this._logErr) { this._logErr = true; errlog('Protokoll nicht geschrieben:', e.message); } }
   }
   getLog(id, step) {
+    // id and step become a file path – only known pipelines and steps
+    if (typeof id !== 'string' || !SAFE_ID.test(id) || !this.pipelines.has(id) || !STEP_KEYS.has(step)) return [];
     const k = `${id}/${step}`;
     if (!this.logs.has(k)) {
       const f = path.join(this.filmRoot, id, 'logs', `${step}.jsonl`);
-      if (existsSync(f)) this.logs.set(k, readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+      if (existsSync(f)) {
+        const events = [];
+        for (const l of readFileSync(f, 'utf8').split('\n')) {
+          if (!l.trim()) continue;
+          try { events.push(JSON.parse(l)); } catch { /* skip a damaged line */ }
+        }
+        this.logs.set(k, events.slice(-3000));
+      }
     }
     return this.logs.get(k) || [];
   }
@@ -117,7 +159,11 @@ export class PluginStudio extends EventEmitter {
   // ---------- planning (called by the main Claude Code session) ----------
   start({ request = '', summary = '', films = [], config = {}, maxParallel }) {
     if (!Array.isArray(films) || !films.length) throw new Error('films darf nicht leer sein.');
+    if (!config || typeof config !== 'object') config = {};
+    request = str(request, 8000); summary = str(summary, 2000);
+    films = films.slice(0, 8).map((f) => ({ title: str(f?.title, 200), brief: str(f?.brief, 4000) }));
     const cfg = normalizeConfig(config);
+    cfg.language = str(cfg.language, 60); cfg.style = str(cfg.style, 1000);
     this.maxParallel = clamp(maxParallel, 1, 8, Math.min(4, films.length));
     this.planner = { status: 'done', text: request, summary, plan: { summary, films: films.slice(0, 8), config: cfg } };
     this.emit('msg', { type: 'planner', planner: this.planner });
@@ -207,6 +253,9 @@ export class PluginStudio extends EventEmitter {
 
   done(taskId, { status, summary = '', issues = [] }) {
     const t = this.task(taskId);
+    if (!['done', 'failed', 'rework'].includes(status)) status = 'failed';
+    summary = str(summary, 4000);
+    issues = (Array.isArray(issues) ? issues : []).slice(0, 50).map((i) => str(i, 2000));
     const p = this.pipelines.get(t.pipelineId);
     const st = p.steps.find((s) => s.key === t.step);
     if (p.task !== taskId) return 'Diese Aufgabe ist nicht mehr aktiv.';
@@ -280,6 +329,7 @@ export class PluginStudio extends EventEmitter {
   }
 
   hook(ev) {
+    if (!ev || typeof ev !== 'object') return {};
     const name = ev.hook_event_name;
     if (name === 'SubagentStop') {
       const tid = this.agents.get(ev.agent_id);
@@ -307,6 +357,15 @@ export class PluginStudio extends EventEmitter {
       if (p.status === 'stopped' && !isReport) {
         return deny('Vom Regisseur gestoppt. Rufe sofort step_done mit status "failed" und summary "gestoppt" auf und beende dich.');
       }
+      // Step agents may only touch files inside their film folder (symlinks resolved).
+      if (FILE_TOOLS.has(tool)) {
+        const dir = path.join(this.filmRoot, p.id);
+        const bad = outsidePath(dir, tool, ev.tool_input, typeof ev.cwd === 'string' && ev.cwd ? ev.cwd : dir);
+        if (bad) {
+          this.log(p.id, t.step, { kind: 'denied', text: `Zugriff außerhalb des Film-Ordners blockiert: ${short(bad, 200)}` });
+          return deny(`Nur Dateien im Film-Ordner ${dir} sind erlaubt (immer mit absolutem Pfad).`);
+        }
+      }
       const limit = p.config.steps[t.step].maxTurns;
       if (!isReport && t.turns > limit) {
         return deny(`Zug-Limit (${limit} Tool-Aufrufe) erreicht. Schließe jetzt ab und melde dich mit step_done.`);
@@ -328,13 +387,14 @@ export class PluginStudio extends EventEmitter {
   }
 
   // ---------- UI controls ----------
-  get(id) { const p = this.pipelines.get(id); if (!p) throw new Error('Pipeline nicht gefunden'); return p; }
+  get(id) { const p = typeof id === 'string' && this.pipelines.get(id); if (!p) throw new Error('Film nicht gefunden – die Ansicht neu laden.'); return p; }
+  stepKey(k) { if (!STEP_KEYS.has(k)) throw new Error('Unbekannter Schritt – die Ansicht neu laden.'); return k; }
   pause(id) { const p = this.get(id); if (p.status === 'running') p.status = p.task ? 'pausing' : 'paused'; else if (p.status === 'queued') p.status = 'paused'; this.push(p); }
   resume(id) {
     const p = this.get(id);
     if (p.status === 'pausing') p.status = 'running';
     else if (['paused', 'stopped', 'failed'].includes(p.status)) {
-      if (p.task) throw new Error('Der alte Subagent läuft noch – kurz warten.');
+      if (p.task) throw new Error('Der vorige Subagent läuft noch – kurz warten, dann erneut fortsetzen.');
       const st = p.steps[p.nextStep];
       if (st && ['failed', 'stopped'].includes(st.status)) st.status = 'pending';
       p.status = 'queued';
@@ -355,7 +415,8 @@ export class PluginStudio extends EventEmitter {
   stopAll() { for (const id of this.order) { try { this.stop(id); } catch {} } }
   retryStep(id, stepKey) {
     const p = this.get(id);
-    if (p.task) throw new Error('Pipeline hat noch einen laufenden Subagenten.');
+    this.stepKey(stepKey);
+    if (p.task) throw new Error('Der Film hat noch einen laufenden Subagenten – erst stoppen.');
     const i = p.steps.findIndex((s) => s.key === stepKey);
     p.steps.forEach((s, j) => { if (j >= i && s.status !== 'skipped') s.status = 'pending'; });
     p.steps[i].forceRerun = true;
@@ -367,8 +428,9 @@ export class PluginStudio extends EventEmitter {
   }
   skipStep(id, stepKey) {
     const p = this.get(id);
-    if (stepKey === 'render') throw new Error('Rendern kann nicht übersprungen werden.');
-    if (p.task && this.tasks.get(p.task)?.step === stepKey) throw new Error('Schritt läuft – erst stoppen.');
+    this.stepKey(stepKey);
+    if (stepKey === 'render') throw new Error('Rendern kann nicht übersprungen werden – es erzeugt den Film.');
+    if (p.task && this.tasks.get(p.task)?.step === stepKey) throw new Error('Der Schritt läuft gerade – erst stoppen.');
     const c = p.config.steps[stepKey];
     c.enabled = !c.enabled;
     p.steps.find((s) => s.key === stepKey).status = c.enabled ? 'pending' : 'skipped';
@@ -376,25 +438,27 @@ export class PluginStudio extends EventEmitter {
   }
   send(id, stepKey, text) {
     const p = this.get(id);
+    this.stepKey(stepKey);
     const t = p.task && this.tasks.get(p.task);
-    if (!t || t.step !== stepKey) throw new Error('Dieser Agent läuft gerade nicht.');
+    if (!t || t.step !== stepKey) throw new Error('Dieser Schritt läuft gerade nicht – Nachrichten gehen nur an laufende Schritte.');
     t.inbox.push(text);
     this.log(id, stepKey, { kind: 'user', text: `${text}  (wird nach dem nächsten Tool-Aufruf zugestellt)` });
   }
   setStepConfig(id, stepKey, patch) {
     const p = this.get(id);
-    const c = p.config.steps[stepKey];
+    const c = p.config.steps[this.stepKey(stepKey)];
+    if (!patch || typeof patch !== 'object') throw new Error('Ungültige Einstellung');
     if (patch.model && MODELS.includes(patch.model)) c.model = patch.model;
     if (patch.effort && EFFORTS.includes(patch.effort)) c.effort = patch.effort;
     if (patch.maxTurns) c.maxTurns = clamp(patch.maxTurns, 3, 80, c.maxTurns);
-    if (patch.webSearch !== undefined) c.webSearch = !!patch.webSearch;
+    if (patch.webSearch !== undefined && stepKey === 'research') c.webSearch = !!patch.webSearch;
     this.push(p);
   }
-  setPipelineConfig(id, patch) { const p = this.get(id); if (patch.reworkLoops !== undefined) p.config.reworkLoops = clamp(patch.reworkLoops, 0, 3, 1); this.push(p); }
+  setPipelineConfig(id, patch) { const p = this.get(id); if (patch && patch.reworkLoops !== undefined) p.config.reworkLoops = clamp(patch.reworkLoops, 0, 3, 1); this.push(p); }
   setMaxParallel(n) { this.maxParallel = clamp(n, 1, 8, 4); this.emit('msg', { type: 'meta', maxParallel: this.maxParallel }); this.wake(); }
   async remove(id) {
     const p = this.get(id);
-    if (p.task) throw new Error('Pipeline läuft – erst stoppen.');
+    if (p.task) throw new Error('Der Film läuft noch – erst stoppen, dann löschen.');
     this.pipelines.delete(id);
     this.order = this.order.filter((x) => x !== id);
     await fs.rm(path.join(this.filmRoot, id), { recursive: true, force: true });

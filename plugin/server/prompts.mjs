@@ -1,4 +1,5 @@
 // The five pipeline steps and what each subagent is told. Shared by app and plugin.
+import { DEFAULT_ALLOWED_HOSTS } from './cdp.mjs';
 
 export const STEP_DEFS = [
   { key: 'research', name: 'Recherche', defaults: { model: 'sonnet', effort: 'medium', maxTurns: 25 } },
@@ -10,7 +11,7 @@ export const STEP_DEFS = [
 
 const FILM_CONTRACT = `
 Technischer Vertrag für film.html (wird Frame für Frame von Headless Chrome gerendert und zu MP4 kodiert):
-- Eine einzige HTML-Datei mit HTML/CSS/JS. Module per CDN sind erlaubt (z. B. <script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"> oder ES-Module von esm.sh/jsdelivr, auch three.js, d3, Google Fonts). Keine Bilder von unbekannten Quellen.
+- Eine einzige HTML-Datei mit HTML/CSS/JS. Module per CDN sind erlaubt, immer mit fester Versionsnummer (z. B. <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"> oder ES-Module von esm.sh/jsdelivr, auch three.js, d3, Google Fonts). Beim Rendern sind nur diese Hosts erreichbar, alles andere wird blockiert: ${DEFAULT_ALLOWED_HOSTS.join(', ')}. Keine Bilder von fremden Quellen.
 - Mit GSAP: Timeline pausiert anlegen ({paused:true}) und in renderFrame per tl.seek(t) setzen – so bleibt es deterministisch.
 - Setze global: window.FILM = { duration: <Sekunden>, fps: <24|25|30>, width: <px>, height: <px> };
 - Definiere window.renderFrame = function (t) { ... } — zeichnet den exakten Zustand zum Zeitpunkt t (Sekunden). Darf ein Promise zurückgeben.

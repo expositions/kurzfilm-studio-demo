@@ -1,26 +1,39 @@
 #!/usr/bin/env node
 // Kurzfilm-Studio MCP server (stdio, JSON-RPC 2.0, no npm dependencies).
 // Started by Claude Code from the plugin. Also hosts the live UI on localhost.
+// stdout carries JSON-RPC only – every log line goes to stderr.
 import path from 'node:path';
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
-import { createHub } from './hub.mjs';
+import { randomBytes } from 'node:crypto';
+import { createHub, portFromEnv } from './hub.mjs';
 import { PluginStudio } from './plugin-studio.mjs';
 import { renderFilm, analyzeFilm, extractFrames, checkTools, closeBrowser } from './render.mjs';
-import { portFile } from './portfile.mjs';
+import { portFile, writePortFile } from './portfile.mjs';
+
+const log = (...a) => process.stderr.write(a.join(' ') + '\n');
+console.log = console.info = console.debug = (...a) => log(...a);
+process.on('unhandledRejection', (e) => log('Unbehandelter Fehler:', e?.stack || e));
+process.on('uncaughtException', (e) => log('Unbehandelte Ausnahme:', e?.stack || e));
 
 const envOk = (v) => v && !v.includes('${');
-const PROJECT = envOk(process.env.CLAUDE_PROJECT_DIR) ? process.env.CLAUDE_PROJECT_DIR : process.cwd();
-const FILM_ROOT = process.env.KURZFILM_DIR || path.join(PROJECT, 'kurzfilme');
-const log = (...a) => process.stderr.write(a.join(' ') + '\n');
+const PROJECT = path.resolve(envOk(process.env.CLAUDE_PROJECT_DIR) ? process.env.CLAUDE_PROJECT_DIR : process.cwd());
+const FILM_ROOT = path.resolve(PROJECT, envOk(process.env.KURZFILM_DIR) ? process.env.KURZFILM_DIR : 'kurzfilme');
+// Random per start; only the hook relay learns it (via the 0600 port file).
+const HOOK_TOKEN = randomBytes(24).toString('hex');
 
 const studio = new PluginStudio(FILM_ROOT);
 const warnings = await checkTools();
 const hub = createHub({
-  port: +process.env.KURZFILM_PORT || 4320,
+  port: portFromEnv(process.env.KURZFILM_PORT, 4320),
+  postToken: HOOK_TOKEN,
   filmRoot: FILM_ROOT,
   snapshot: () => ({ ...studio.snapshot(), mode: 'plugin', warnings }),
+  // No token here: the UI is a plain local page (see the security notes in hub.mjs).
   onCommand: async (m) => {
+    if (m.id !== undefined && typeof m.id !== 'string') throw new Error('Ungültige Pipeline-ID');
+    if (m.step !== undefined && typeof m.step !== 'string') throw new Error('Ungültiger Schritt');
+    if (m.patch !== undefined && (m.patch === null || typeof m.patch !== 'object' || Array.isArray(m.patch))) throw new Error('Ungültige Einstellung');
     switch (m.cmd) {
       case 'pause': return studio.pause(m.id);
       case 'resume': return studio.resume(m.id);
@@ -35,26 +48,33 @@ const hub = createHub({
       case 'remove': return studio.remove(m.id);
       case 'getLog': return { events: studio.getLog(m.id, m.step) };
       case 'plan': throw new Error('Im Plugin-Modus startest du Filme in Claude Code mit /kurzfilm-studio:kurzfilm.');
-      default: throw new Error(`Unbekannter Befehl ${m.cmd}`);
+      default: throw new Error(`Unbekannter Befehl ${String(m.cmd).slice(0, 40)}`);
     }
   },
   onPost: (p, body) => (p === '/hook' ? studio.hook(body) : undefined),
 });
 studio.on('msg', hub.broadcast);
-const UI_URL = await hub.listening.catch((e) => { log('UI-Server:', e.message); return null; });
+const UI_URL = await hub.listening.catch((e) => { log('UI-Server:', e.message); warnings.push(`Live-Oberfläche nicht verfügbar: ${e.message}`); return null; });
 
-// Hooks find this server through a small port file keyed by project directory.
+// Hooks find this server through a small owner-only port file keyed by project directory.
 const PORT_FILE = portFile(PROJECT);
-fs.mkdirSync(path.dirname(PORT_FILE), { recursive: true });
-fs.writeFileSync(PORT_FILE, JSON.stringify({ port: hub.port, pid: process.pid, project: PROJECT }));
+if (UI_URL) {
+  try { writePortFile(PORT_FILE, { port: hub.port, pid: process.pid, project: PROJECT, token: HOOK_TOKEN }); }
+  catch (e) { log('Port-Datei nicht geschrieben:', e.message); warnings.push('Port-Datei nicht geschrieben – Live-Anzeige und Steuerung der Subagenten fehlen.'); }
+}
 const cleanup = () => { try { if (JSON.parse(fs.readFileSync(PORT_FILE, 'utf8')).pid === process.pid) fs.unlinkSync(PORT_FILE); } catch {} };
+process.on('exit', cleanup);
 
 let browserOpened = false;
 function openBrowser() {
   if (browserOpened || !UI_URL || process.env.KURZFILM_NO_BROWSER) return;
   browserOpened = true;
   const [cmd, args] = process.platform === 'darwin' ? ['open', [UI_URL]] : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', UI_URL]] : ['xdg-open', [UI_URL]];
-  try { spawn(cmd, args, { stdio: 'ignore', detached: true }).unref(); } catch {}
+  try {
+    const child = spawn(cmd, args, { stdio: 'ignore', detached: true, windowsHide: true });
+    child.on('error', (e) => log('Browser nicht geöffnet:', e.message));
+    child.unref();
+  } catch (e) { log('Browser nicht geöffnet:', e.message); }
 }
 
 // ---------- tools ----------
@@ -166,33 +186,82 @@ const TOOLS = [
   },
 ];
 
+// ---------- argument validation (the JSON-Schema subset used above) ----------
+function checkArgs(schema, v, at = 'arguments') {
+  if (!schema) return null;
+  if (schema.enum && !schema.enum.includes(v)) return `${at} muss einer von ${schema.enum.join(', ')} sein`;
+  switch (schema.type) {
+    case 'object': {
+      if (!v || typeof v !== 'object' || Array.isArray(v)) return `${at} muss ein Objekt sein`;
+      for (const k of schema.required || []) if (v[k] === undefined) return `${at}.${k} fehlt`;
+      for (const [k, sub] of Object.entries(schema.properties || {})) {
+        if (v[k] === undefined) continue;
+        const e = checkArgs(sub, v[k], `${at}.${k}`);
+        if (e) return e;
+      }
+      return null;
+    }
+    case 'array': {
+      if (!Array.isArray(v)) return `${at} muss eine Liste sein`;
+      if (schema.minItems !== undefined && v.length < schema.minItems) return `${at} braucht mindestens ${schema.minItems} Einträge`;
+      if (schema.maxItems !== undefined && v.length > schema.maxItems) return `${at} darf höchstens ${schema.maxItems} Einträge haben`;
+      for (let i = 0; i < v.length; i++) { const e = checkArgs(schema.items, v[i], `${at}[${i}]`); if (e) return e; }
+      return null;
+    }
+    case 'string': return typeof v === 'string' ? (v.length > 100000 ? `${at} ist zu lang` : null) : `${at} muss Text sein`;
+    case 'boolean': return typeof v === 'boolean' ? null : `${at} muss true oder false sein`;
+    case 'integer':
+    case 'number':
+      if (typeof v !== 'number' || !Number.isFinite(v)) return `${at} muss eine Zahl sein`;
+      if (schema.type === 'integer' && !Number.isInteger(v)) return `${at} muss eine ganze Zahl sein`;
+      if (schema.minimum !== undefined && v < schema.minimum) return `${at} muss ≥ ${schema.minimum} sein`;
+      if (schema.maximum !== undefined && v > schema.maximum) return `${at} muss ≤ ${schema.maximum} sein`;
+      return null;
+    default: return null;
+  }
+}
+
 // ---------- JSON-RPC over stdio ----------
-function send(msg) { process.stdout.write(JSON.stringify(msg) + '\n'); }
+function send(msg) {
+  try { process.stdout.write(JSON.stringify(msg) + '\n'); }
+  catch (e) { log('stdout nicht beschreibbar:', e.message); shutdown(); }
+}
+process.stdout.on('error', (e) => { log('stdout geschlossen:', e.code || e.message); shutdown(); });
+
 async function handle(msg) {
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Ungültige Anfrage' } });
   const { id, method, params } = msg;
   if (id === undefined) return; // notifications
   try {
     let result;
     if (method === 'initialize') {
       result = {
-        protocolVersion: params?.protocolVersion || '2025-06-18',
+        protocolVersion: typeof params?.protocolVersion === 'string' ? params.protocolVersion : '2025-06-18',
         capabilities: { tools: {} },
-        serverInfo: { name: 'kurzfilm-studio', version: '0.1.0' },
+        serverInfo: { name: 'kurzfilm-studio', version: '0.2.0' },
         instructions: 'Kurzfilm-Studio: erzeugt kurze animierte Erklärfilme über Pipelines aus Subagenten. Start über den Skill /kurzfilm-studio:kurzfilm.',
       };
     } else if (method === 'ping') result = {};
     else if (method === 'tools/list') result = { tools: TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) };
     else if (method === 'tools/call') {
       const tool = TOOLS.find((t) => t.name === params?.name);
-      if (!tool) throw Object.assign(new Error(`Unbekanntes Tool ${params?.name}`), { code: -32602 });
-      try { result = await tool.run(params.arguments || {}); }
-      catch (e) { result = { content: [{ type: 'text', text: `Fehler: ${e.message}` }], isError: true }; }
+      if (!tool) throw Object.assign(new Error(`Unbekanntes Tool ${String(params?.name).slice(0, 80)}`), { code: -32602 });
+      const args = params.arguments ?? {};
+      const invalid = checkArgs(tool.inputSchema, args);
+      if (invalid) result = { content: [{ type: 'text', text: `Ungültige Argumente: ${invalid}` }], isError: true };
+      else {
+        try { result = await tool.run(args); }
+        catch (e) {
+          if (!(e && e.constructor === Error)) log(`${tool.name}:`, e?.stack || e);
+          result = { content: [{ type: 'text', text: `Fehler: ${e?.message || e}` }], isError: true };
+        }
+      }
     } else if (method === 'resources/list') result = { resources: [] };
     else if (method === 'prompts/list') result = { prompts: [] };
-    else throw Object.assign(new Error(`Methode nicht unterstützt: ${method}`), { code: -32601 });
+    else throw Object.assign(new Error(`Methode nicht unterstützt: ${String(method).slice(0, 80)}`), { code: -32601 });
     send({ jsonrpc: '2.0', id, result });
   } catch (e) {
-    send({ jsonrpc: '2.0', id, error: { code: e.code || -32603, message: e.message } });
+    send({ jsonrpc: '2.0', id, error: { code: Number.isInteger(e.code) ? e.code : -32603, message: e.message } });
   }
 }
 
@@ -200,16 +269,31 @@ let buf = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => {
   buf += chunk;
+  if (buf.length > 50e6) { log('Nachricht zu groß – verworfen'); buf = ''; return; }
   let i;
   while ((i = buf.indexOf('\n')) >= 0) {
     const line = buf.slice(0, i).trim();
     buf = buf.slice(i + 1);
     if (!line) continue;
-    try { handle(JSON.parse(line)); } catch (e) { log('Ungültige Nachricht', e.message); }
+    let msg;
+    try { msg = JSON.parse(line); }
+    catch (e) { log('Ungültige Nachricht', e.message); send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }); continue; }
+    handle(msg).catch((e) => log('Interner Fehler:', e?.stack || e));
   }
 });
-function shutdown() { cleanup(); closeBrowser().finally(() => process.exit(0)); setTimeout(() => process.exit(0), 1500); }
+let shuttingDown = false;
+function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  studio.saveNow();
+  cleanup();
+  try { hub.close(); } catch {}
+  setTimeout(() => process.exit(0), 3500).unref();
+  closeBrowser().catch(() => {}).finally(() => process.exit(0));
+}
 process.stdin.on('end', shutdown);
+process.stdin.on('error', shutdown);
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
-log(`Kurzfilm-Studio MCP bereit · UI ${UI_URL} · Filme in ${FILM_ROOT}`);
+process.on('SIGHUP', shutdown);
+log(`Kurzfilm-Studio MCP bereit · UI ${UI_URL || '(nicht verfügbar)'} · Filme in ${FILM_ROOT}`);
