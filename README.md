@@ -21,6 +21,28 @@ Es gibt zwei Varianten. Beide nutzen dieselbe Oberfläche und denselben Renderer
 | Live-Ansicht | pro Tool-Aufruf | Token für Token |
 | Eingriffe in laufende Agenten | greifen beim nächsten Tool-Aufruf | sofort |
 
+## Schnellstart fürs Seminar
+
+Du brauchst nur Claude Code. Füge diese Anweisung in Claude Code ein – es prüft und installiert alles Nötige:
+
+```text
+Richte mir bitte das Kurzfilm-Studio ein (https://github.com/expositions/kurzfilm-studio-demo):
+1. Prüfe, ob Node.js 22 oder neuer, ffmpeg und Google Chrome (oder Chromium/Edge) installiert sind. Fehlt etwas, sag mir was und installiere es nach meinem OK (macOS: Homebrew, Windows: winget, Linux: Paketmanager).
+2. Installiere das Plugin mit: claude plugin install kurzfilm-studio --marketplace expositions/kurzfilm-studio-demo
+   Klappt das bei meiner Version nicht, nimm: claude plugin marketplace add expositions/kurzfilm-studio-demo und danach claude plugin install kurzfilm-studio@kurzfilm-studio. Prüfe mit claude plugin list, dass es aktiviert ist.
+3. Erlaube die Studio-Werkzeuge dauerhaft: Ergänze in meinen Claude-Code-Benutzereinstellungen (~/.claude/settings.json) unter permissions.allow den Eintrag "mcp__plugin_kurzfilm-studio_studio__*", ohne andere Einstellungen zu verändern.
+4. Lege in meinem Benutzerordner den Ordner kurzfilme-seminar an.
+5. Sag mir zum Schluss kurz, wie ich Claude Code in diesem Ordner neu starte und mit welchem Befehl ich den ersten Film erzeuge.
+```
+
+Danach Claude Code im Ordner `kurzfilme-seminar` neu starten, mit **Shift+Tab** auf „Edits akzeptieren“ schalten und zum Beispiel eingeben:
+
+```
+/kurzfilm-studio:kurzfilm Ein 15-Sekunden-Film über Vulkane für Schulkinder. Schneller Test.
+```
+
+Die Live-Oberfläche öffnet sich im Browser. „Schneller Test“ hält die Kosten klein; ohne diesen Zusatz arbeiten die Agenten gründlicher (und teurer).
+
 ## Voraussetzungen
 
 - Node.js ≥ 22
@@ -90,7 +112,7 @@ plugin/                           das Claude-Code-Plugin (ohne npm-Abhängigkeit
   skills/kurzfilm/SKILL.md        Planer + Disponent (Hauptsitzung)
   agents/*.md                     die fünf Schritt-Subagenten
   hooks/                          Live-Ansicht und Steuerung über Hooks
-  .mcp.json, server/mcp.mjs       MCP-Server: Disposition, Render-Tools, Live-Oberfläche
+  server/mcp.mjs                  MCP-Server: Disposition, Render-Tools, Live-Oberfläche
   server/render.mjs, cdp.mjs      Renderer (Chrome DevTools Protocol + ffmpeg)
   server/hub.mjs, public/         Live-Oberfläche (Server-Sent Events)
   server/prompts.mjs              Aufträge der fünf Schritte (von beiden Varianten genutzt)
