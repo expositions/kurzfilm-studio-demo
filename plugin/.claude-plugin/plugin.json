@@ -1,0 +1,31 @@
+{
+  "name": "kurzfilm-studio",
+  "version": "0.1.0",
+  "description": "Kurze animierte Erklärfilme per Agenten-Pipeline: Recherche, visuelle Spezifikation, Dramaturgie, Rendern (HTML/CSS/JS → MP4) und Frame-Check – mit Live-Oberfläche zum Zuschauen und Steuern.",
+  "license": "MIT",
+  "keywords": [
+    "video",
+    "animation",
+    "motion-graphics",
+    "explainer",
+    "subagents",
+    "pipeline"
+  ],
+  "author": {
+    "name": "expositions",
+    "url": "https://github.com/expositions"
+  },
+  "homepage": "https://github.com/expositions/kurzfilm-studio-demo",
+  "repository": "https://github.com/expositions/kurzfilm-studio-demo",
+  "mcpServers": {
+    "studio": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/server/mcp.mjs"
+      ],
+      "env": {
+        "CLAUDE_PROJECT_DIR": "${CLAUDE_PROJECT_DIR}"
+      }
+    }
+  }
+}
