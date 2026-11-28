@@ -8,7 +8,13 @@
     {
       "name": "kurzfilm-studio",
       "source": "./plugin",
-      "description": "Kurze animierte Erklärfilme per Subagenten-Pipeline mit Live-Oberfläche."
+      "description": "Kurze animierte Erklärfilme per Subagenten-Pipeline mit Live-Oberfläche.",
+      "license": "MIT",
+      "homepage": "https://github.com/expositions/kurzfilm-studio-demo",
+      "author": {
+        "name": "expositions",
+        "url": "https://github.com/expositions"
+      }
     }
   ],
   "description": "Kurzfilm-Studio: kurze animierte Erklärfilme per Subagenten-Pipeline mit Live-Oberfläche."
